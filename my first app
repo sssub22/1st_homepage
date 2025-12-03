@@ -1,0 +1,1004 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>성장 학습 퀘스트</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+            color: #333;
+            padding-bottom: 72px; 
+        }
+        .game-card {
+            background-color: #ffffff;
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            border: 2px solid #6366f1;
+        }
+        .btn-primary {
+            background-image: linear-gradient(to right, #6366f1, #8b5cf6);
+            color: white;
+            padding: 0.75rem 1.5rem;
+            border-radius: 0.75rem;
+            font-weight: 600;
+            transition: transform 0.1s;
+            box-shadow: 0 4px #4f46e5;
+        }
+        .btn-primary:active {
+            transform: translateY(2px);
+            box-shadow: 0 2px #4f46e5;
+        }
+        .btn-secondary {
+            background-color: #fca5a5;
+            color: white;
+            padding: 0.75rem 1.5rem;
+            border-radius: 0.75rem;
+            font-weight: 600;
+            transition: transform 0.1s;
+            box-shadow: 0 4px #ef4444;
+        }
+        .btn-secondary:active {
+            transform: translateY(2px);
+            box-shadow: 0 2px #ef4444;
+        }
+        .progress-bar {
+            height: 10px;
+            border-radius: 9999px;
+            background-color: #e5e7eb;
+            overflow: hidden;
+        }
+        .progress-fill {
+            height: 100%;
+            background-color: #34d399; 
+            transition: width 0.3s;
+        }
+        .tab-button.active {
+            color: #4f46e5;
+        }
+        .pet-stage-progress {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 1rem;
+            padding: 0 1rem;
+        }
+        .stage-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background-color: #cbd5e1;
+            transition: background-color 0.3s, transform 0.3s;
+        }
+        .stage-dot.active {
+            background-color: #f59e0b;
+            transform: scale(1.2);
+        }
+        /* 팝업 배경 스타일 */
+        .modal-overlay {
+            background-color: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(4px);
+            z-index: 1000;
+        }
+    </style>
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, orderBy, limit, serverTimestamp, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global Firebase instances and variables
+        let app, db, auth, userId = null;
+        let timerInterval = null;
+        let startTime = 0;
+        let elapsedSeconds = 0;
+        let isAuthReady = false;
+
+        // History Data Storage
+        let studyHistory = [];
+        let proactivityHistory = [];
+        let collectedPets = []; 
+
+        const MAX_PET_LEVEL = 5; 
+
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'study-quest-default';
+
+        // User Data Structure
+        let userData = {
+            level: 1, 
+            xp: 0,
+            xpToNextLevel: 100, 
+
+            petLevel: 1, 
+            petXp: 0,
+            petXpToNextLevel: 100, 
+            petStage: 1, 
+            petType: '용의_알', 
+
+            totalMinutesStudied: 0
+        };
+
+        // UI Elements
+        const timerDisplay = document.getElementById('timer-display');
+        const startButton = document.getElementById('start-study-btn');
+        const timerControls = document.getElementById('timer-controls');
+        const pauseButton = document.getElementById('pause-study-btn');
+        const stopButton = document.getElementById('stop-study-btn');
+        const resumeButton = document.getElementById('resume-study-btn');
+        const studyTopicInput = document.getElementById('study-topic');
+        
+        const petImage = document.getElementById('pet-image');
+        const levelDisplay = document.getElementById('user-level');
+        const userXpBar = document.getElementById('user-xp-bar');
+        const petLevelDisplay = document.getElementById('pet-level-display');
+        const petXpBar = document.getElementById('pet-xp-bar');
+
+        const totalMinutesDisplay = document.getElementById('total-minutes-studied');
+        const proactivityInput = document.getElementById('proactivity-input');
+        const proactivityBtn = document.getElementById('proactivity-btn');
+        const statusMessage = document.getElementById('status-message');
+        const historyList = document.getElementById('history-list');
+        const encyclopediaList = document.getElementById('encyclopedia-list');
+        
+        // NEW: 팝업 관련 요소
+        const complimentModal = document.getElementById('complimentModal');
+        const modalContent = document.getElementById('modalContent');
+        const complimentText = document.getElementById('complimentText');
+        const closeModalBtn = document.getElementById('closeModalBtn');
+        const confirmCloseBtn = document.getElementById('confirmCloseBtn');
+        
+        // --- Gemini API 설정 ---
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+        // 적극성 활동 칭찬 문구 목록 (API 호출 실패 시 폴백으로 사용)
+        const COMPLIMENTS_FALLBACK = [
+            "👍 멋진 적극성이에요! 자기 주도적인 모습이 최고입니다.",
+            "🌟 오늘도 성장의 씨앗을 뿌렸네요. 대단합니다!",
+            "🎉 목표를 향해 한 걸음 더 나아갔군요. 훌륭해요!",
+            "💪 작은 성취도 소중합니다. 스스로를 칭찬해주세요!",
+            "✨ 이 기록이 내일의 에너지가 될 거예요. 화이팅!",
+            "👏 대단해요! 학습과 생활의 균형을 잡고 있습니다.",
+            "🚀 스스로를 위한 행동, 정말 존경스럽습니다.",
+            "오늘도 멋진 하루를 보냈군요! 당신의 노력을 칭찬합니다.",
+            "꾸준함이 당신의 가장 큰 강점입니다. 훌륭해요!",
+            "어려움을 극복하고 해냈군요! 정말 자랑스러워요."
+        ];
+
+
+        // --- Utility Functions ---
+
+        const formatTime = (seconds) => {
+            const h = String(Math.floor(seconds / 3600)).padStart(2, '0');
+            const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+            const s = String(seconds % 60).padStart(2, '0');
+            return `${h}:${m}:${s}`;
+        };
+
+        const updatePetVisual = (level, stage) => {
+            let emoji, size, statusText;
+            switch (stage) {
+                case 1:
+                    emoji = '🥚'; size = 'text-5xl'; statusText = `알 상태 (Lv 1)`;
+                    break;
+                case 2:
+                    emoji = '🐣'; size = 'text-6xl'; statusText = `금이 간 알 (Lv 2)`;
+                    break;
+                case 3:
+                    emoji = '🐥'; size = 'text-7xl'; statusText = `애기 펫 (Lv 3)`;
+                    break
+                case 4:
+                    emoji = '🦉'; size = 'text-8xl'; statusText = `성장 중인 펫 (Lv 4)`;
+                    break;
+                case 5:
+                    emoji = '🐉'; size = 'text-8xl'; statusText = `최종 형태의 펫 (Lv 5)`;
+                    break;
+                default:
+                    emoji = '✨'; size = 'text-5xl'; statusText = '미지의 단계';
+            }
+            petImage.innerHTML = `<span class="${size}">${emoji}</span>`;
+            document.getElementById('pet-status-text').textContent = statusText;
+            document.getElementById('pet-level-display').textContent = `펫 레벨 ${level}`;
+
+            // Update stage dots
+            const dots = document.querySelectorAll('.stage-dot');
+            dots.forEach((dot, index) => {
+                dot.classList.remove('active');
+                if (index + 1 <= stage) {
+                    dot.classList.add('active');
+                }
+            });
+        };
+
+        const updateEncyclopediaUI = () => {
+            if (collectedPets.length === 0) {
+                encyclopediaList.innerHTML = '<p class="text-center text-gray-500 p-4">아직 최종 진화한 펫이 없습니다. 펫 레벨 5를 달성해보세요!</p>';
+                return;
+            }
+
+            let html = '<div class="grid grid-cols-2 gap-4">';
+            collectedPets.forEach((pet, index) => {
+                const date = pet.collectedAt?.toDate ? pet.collectedAt.toDate().toLocaleDateString('ko-KR') : '날짜 정보 없음';
+                const emoji = '🐉'; 
+
+                html += `
+                    <div class="bg-white p-4 rounded-xl border border-yellow-300 shadow-md text-center">
+                        <div class="text-4xl mb-2">${emoji}</div>
+                        <p class="font-bold text-lg text-gray-800">${pet.type} #${index + 1}</p>
+                        <p class="text-xs text-gray-500">최종 진화일: ${date}</p>
+                        <p class="text-sm text-yellow-700 font-medium">Lv. ${pet.level} (수집 완료)</p>
+                    </div>
+                `;
+            });
+            html += '</div>';
+            encyclopediaList.innerHTML = html;
+        };
+
+        const updateUI = () => {
+            if (!isAuthReady) return;
+
+            // --- User UI Update ---
+            levelDisplay.textContent = `레벨 ${userData.level}`;
+            totalMinutesDisplay.textContent = `총 학습 시간: ${userData.totalMinutesStudied}분`;
+
+            const userXpPercentage = (userData.xp / userData.xpToNextLevel) * 100;
+            userXpBar.style.width = `${Math.min(userXpPercentage, 100)}%`;
+            document.getElementById('user-xp-text').textContent = `${userData.xp} / ${userData.xpToNextLevel} XP`;
+            
+            // --- Pet UI Update ---
+            const petXpPercentage = (userData.petXp / userData.petXpToNextLevel) * 100;
+            petXpBar.style.width = `${Math.min(petXpPercentage, 100)}%`;
+            document.getElementById('pet-xp-text').textContent = `${userData.petXp} / ${userData.petXpToNextLevel} XP`;
+
+            updatePetVisual(userData.petLevel, userData.petStage);
+            updateEncyclopediaUI();
+        };
+
+        const showStatusMessage = (message, type = 'info') => {
+            statusMessage.textContent = message;
+            statusMessage.className = `p-3 rounded-xl mb-4 text-center ${type === 'success' ? 'bg-green-100 text-green-700' : type === 'error' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`;
+            statusMessage.style.display = 'block';
+            setTimeout(() => {
+                statusMessage.style.display = 'none';
+            }, 5000);
+        };
+        
+        // NEW: 칭찬 팝업 표시 함수
+        window.showComplimentModal = (compliment) => {
+            complimentText.textContent = compliment;
+            complimentModal.classList.remove('hidden');
+            complimentModal.classList.add('flex');
+
+            setTimeout(() => {
+                modalContent.classList.remove('scale-95');
+                modalContent.classList.add('scale-100');
+            }, 10);
+        }
+
+        // NEW: 칭찬 팝업 숨기기 함수
+        window.hideComplimentModal = () => {
+            modalContent.classList.remove('scale-100');
+            modalContent.classList.add('scale-95');
+
+            setTimeout(() => {
+                complimentModal.classList.remove('flex');
+                complimentModal.classList.add('hidden');
+            }, 300);
+        }
+        // --- Tab Switching Logic ---
+        window.switchTab = (tabName) => {
+            const tabs = document.querySelectorAll('.tab-content');
+            tabs.forEach(tab => {
+                tab.classList.add('hidden');
+            });
+            document.getElementById(`tab-${tabName}`).classList.remove('hidden');
+
+            const buttons = document.querySelectorAll('.tab-button');
+            buttons.forEach(btn => {
+                btn.classList.remove('active', 'text-indigo-600');
+                btn.classList.add('text-gray-400');
+            });
+            document.getElementById(`btn-${tabName}`).classList.add('active', 'text-indigo-600');
+            document.getElementById(`btn-${tabName}`).classList.remove('text-gray-400');
+        }
+
+        // --- Firebase Core Functions ---
+
+        const initFirebase = async () => {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase config is missing or empty.");
+                    document.getElementById('main-app-container').innerHTML = '<div class="text-center text-red-600 p-8">Firebase 설정이 필요합니다.</div>';
+                    return;
+                }
+
+                setLogLevel('debug'); // Enable Firestore logging
+
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Ensure session persistence
+                await setPersistence(auth, browserSessionPersistence);
+
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // Wait for auth state change
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        isAuthReady = true;
+                        console.log("Firebase initialized. User ID:", userId);
+
+                        // Start listening to user data and history logs
+                        listenToUserData();
+                        listenToStudySessions();
+                        listenToProactivityLog(); 
+                        listenToCollectedPets(); 
+                        updateUI(); // Initial UI update
+                        
+                        // NEW: 팝업 닫기 이벤트 리스너 설정
+                        closeModalBtn.addEventListener('click', hideComplimentModal);
+                        confirmCloseBtn.addEventListener('click', hideComplimentModal);
+                        complimentModal.addEventListener('click', (event) => {
+                            if (event.target === complimentModal) {
+                                hideComplimentModal();
+                            }
+                        });
+
+                    } else {
+                        console.log("No user signed in.");
+                        userId = null;
+                        isAuthReady = true;
+                    }
+                    document.getElementById('loading-state').style.display = 'none';
+                    document.getElementById('main-app-container').classList.remove('hidden');
+                    window.switchTab('home'); // Show default tab
+                });
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+                document.getElementById('loading-state').textContent = `오류: 앱 초기화 실패. ${error.message}`;
+            }
+        };
+
+
+        const getUserDocRef = (uid) => doc(db, `artifacts/${appId}/users/${uid}/user_profile/data`);
+        const getCollectedPetsCollectionRef = () => collection(db, `artifacts/${appId}/users/${userId}/collected_pets`);
+
+        const listenToUserData = () => {
+            if (!userId) return;
+
+            const userDocRef = getUserDocRef(userId);
+
+            onSnapshot(userDocRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    // Update global userData object
+                    userData = { ...userData, ...docSnap.data() };
+                    console.log("User data updated from Firestore:", userData);
+                } else {
+                    // Initialize new user data
+                    console.log("New user. Initializing data.");
+                    setDoc(userDocRef, userData).catch(e => console.error("Error initializing user data:", e));
+                }
+                updateUI();
+            }, (error) => {
+                console.error("Error listening to user data:", error);
+            });
+        };
+
+        const listenToCollectedPets = () => {
+             if (!userId) return;
+
+            const petsRef = getCollectedPetsCollectionRef();
+            const q = query(petsRef, orderBy("collectedAt", "desc"));
+
+            onSnapshot(q, (snapshot) => {
+                collectedPets = snapshot.docs.map(doc => doc.data());
+                updateEncyclopediaUI();
+            }, (error) => {
+                console.error("Error listening to collected pets:", error);
+            });
+        };
+
+        const logCollectedPet = async (petData) => {
+            if (!userId) return;
+
+            const petsRef = getCollectedPetsCollectionRef();
+
+            try {
+                await setDoc(doc(petsRef), petData);
+            } catch (error) {
+                console.error("Error logging collected pet:", error);
+            }
+        };
+
+        const saveUserData = async (newMinutes) => {
+            if (!userId) return;
+
+            const userDocRef = getUserDocRef(userId);
+
+            try {
+                let earnedXp = Math.floor(newMinutes / 30) * 10;
+                let xpMessage = earnedXp > 0 ? `${earnedXp} XP를 획득했습니다.` : '이번에는 경험치를 얻지 못했습니다 (30분 단위 지급).';
+
+
+                await runTransaction(db, async (transaction) => {
+                    const docSnap = await transaction.get(userDocRef);
+                    let currentData = docSnap.exists() ? docSnap.data() : userData;
+
+                    // --- 1. User Leveling Logic (Player) ---
+                    let newLevel = currentData.level;
+                    let newXp = currentData.xp + earnedXp;
+                    let xpToNextLevel = currentData.xpToNextLevel;
+                    
+                    while (newXp >= xpToNextLevel) {
+                        newXp -= xpToNextLevel; 
+                        newLevel += 1; 
+                        xpToNextLevel = Math.floor(xpToNextLevel * 1.5); 
+                        showStatusMessage(`레벨 업! 레벨 ${newLevel} 달성! 🎊`, 'success');
+                    }
+                    
+                    // --- 2. Pet Leveling Logic (Lv 5 Max) ---
+                    let newPetLevel = currentData.petLevel;
+                    let newPetXp = currentData.petXp + earnedXp;
+                    let petXpToNextLevel = currentData.petXpToNextLevel;
+                    let petType = currentData.petType;
+
+                    // Pet Level up (Limit Level to MAX_PET_LEVEL)
+                    let didPetLevelUp = false;
+                    while (newPetLevel < MAX_PET_LEVEL && newPetXp >= petXpToNextLevel) {
+                        newPetXp -= petXpToNextLevel; 
+                        newPetLevel += 1; 
+                        petXpToNextLevel = Math.floor(petXpToNextLevel * 1.5); 
+                        showStatusMessage(`펫 레벨 업! 펫 레벨 ${newPetLevel} 달성! 🥚`, 'success');
+                        didPetLevelUp = true;
+                    }
+
+                    // Pet Stage update (Stage = Level)
+                    let newPetStage = newPetLevel;
+                    if (currentData.petStage < newPetStage) {
+                        showStatusMessage(`펫이 진화했습니다! ${newPetStage}단계 달성! 🎉`, 'success');
+                    }
+                    
+                    // --- 3. Final Stage Collection and Reset Logic (Lv 5) ---
+                    let updatedPetData;
+
+                    if (currentData.petLevel < MAX_PET_LEVEL && newPetLevel >= MAX_PET_LEVEL) {
+                        
+                        // 1. Log Collection
+                        const petToCollect = {
+                            type: petType,
+                            level: MAX_PET_LEVEL,
+                            collectedAt: serverTimestamp()
+                        };
+                        logCollectedPet(petToCollect);
+                        
+                        // 2. Reset Pet State
+                        updatedPetData = {
+                            petLevel: 1,
+                            petXp: 0,
+                            petXpToNextLevel: 100, 
+                            petStage: 1,
+                            petType: petType, 
+                        };
+                        
+                        showStatusMessage(`펫 [${petType}]이 최종 진화하여 도감에 등록되었습니다! 새로운 알이 준비되었습니다. 🥳`, 'success');
+                    } else {
+                        // Normal update
+                        updatedPetData = {
+                            petLevel: newPetLevel,
+                            petXp: newPetXp,
+                            petXpToNextLevel: petXpToNextLevel,
+                            petStage: newPetStage,
+                            petType: petType,
+                        };
+                    }
+                    
+                    // --- 4. Final Data Update ---
+                    const updatedData = {
+                        // User Data
+                        xp: newXp,
+                        level: newLevel,
+                        xpToNextLevel: xpToNextLevel,
+
+                        // Pet Data (using updatedPetData for reset/normal)
+                        ...updatedPetData,
+
+                        totalMinutesStudied: currentData.totalMinutesStudied + newMinutes,
+                        lastActive: serverTimestamp()
+                    };
+
+                    transaction.set(userDocRef, updatedData, { merge: true });
+                    userData = { ...currentData, ...updatedData }; 
+                });
+
+                updateUI();
+                showStatusMessage(`${newMinutes}분 학습 완료! ${xpMessage}`, 'success');
+
+            } catch (error) {
+                console.error("Firestore Transaction (Save User Data) failed:", error);
+                showStatusMessage("데이터 저장 중 오류 발생.", 'error');
+            }
+        };
+
+        // --- History Log (Study + Proactivity) Functions ---
+
+        const getStudySessionsCollectionRef = () => collection(db, `artifacts/${appId}/users/${userId}/study_sessions`);
+        const getProactivityLogCollectionRef = () => collection(db, `artifacts/${appId}/users/${userId}/proactivity_log`);
+
+        const updateHistoryUI = () => {
+            const combinedHistory = [...studyHistory, ...proactivityHistory];
+            combinedHistory.sort((a, b) => {
+                const aTime = a.timestamp?.toMillis ? a.timestamp.toMillis() : 0;
+                const bTime = b.timestamp?.toMillis ? b.timestamp.toMillis() : 0;
+                return bTime - aTime;
+            });
+
+            let html = '';
+            const displayLimit = 30; 
+
+            combinedHistory.slice(0, displayLimit).forEach((data) => {
+                const date = data.timestamp?.toDate ? data.timestamp.toDate().toLocaleString('ko-KR', {
+                    year: '2-digit', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
+                }) : '시간 정보 없음';
+
+                let content, color;
+                if (data.type === 'study') {
+                    content = `${data.activity || '자유 학습'} (${data.minutes}분)`;
+                    color = 'border-indigo-400';
+                } else if (data.type === 'proactivity') {
+                    content = `[활동] ${data.activity}`;
+                    color = 'border-red-400';
+                }
+
+                html += `
+                    <div class="p-3 mb-2 bg-white rounded-lg border-l-4 ${color} shadow-sm">
+                        <p class="text-xs text-gray-500 mb-1">${date}</p>
+                        <p class="font-semibold text-gray-800">${content}</p>
+                    </div>
+                `;
+            });
+            historyList.innerHTML = html || '<p class="text-center text-gray-500 p-4">아직 기록된 활동이 없습니다. 집중 모드를 완료하거나 적극성 활동을 기록해보세요!</p>';
+        };
+
+        const listenToStudySessions = () => {
+            if (!userId) return;
+
+            const sessionsRef = getStudySessionsCollectionRef();
+            const q = query(sessionsRef, orderBy("timestamp", "desc"), limit(30));
+
+            onSnapshot(q, (snapshot) => {
+                studyHistory = snapshot.docs.map(doc => ({
+                    ...doc.data(),
+                    type: 'study'
+                }));
+                updateHistoryUI();
+            }, (error) => {
+                console.error("Error listening to study sessions:", error);
+            });
+        };
+        
+        const listenToProactivityLog = () => {
+            if (!userId) return;
+
+            const logRef = getProactivityLogCollectionRef();
+            const q = query(logRef, orderBy("timestamp", "desc"), limit(30));
+
+            onSnapshot(q, (snapshot) => {
+                proactivityHistory = snapshot.docs.map(doc => ({
+                    ...doc.data(),
+                    type: 'proactivity'
+                }));
+                updateHistoryUI();
+            }, (error) => {
+                console.error("Error listening to proactivity log:", error);
+            });
+        };
+
+
+        const logStudySession = async (minutes, activity) => {
+            if (!userId) return showStatusMessage('사용자 인증 중입니다. 잠시 후 다시 시도해주세요.');
+            if (minutes < 1) return;
+
+            const sessionsRef = getStudySessionsCollectionRef();
+
+            try {
+                await setDoc(doc(sessionsRef), {
+                    minutes: minutes,
+                    activity: activity,
+                    timestamp: serverTimestamp()
+                });
+            } catch (error) {
+                console.error("Error logging study session:", error);
+                showStatusMessage("학습 기록 저장 중 오류 발생.", 'error');
+            }
+        };
+
+
+        // --- Timer Logic (Start/Pause/Resume/Stop) ---
+
+        const updateTimerDisplay = () => {
+            const runningDuration = Math.floor((Date.now() - startTime) / 1000);
+            const totalSeconds = elapsedSeconds + runningDuration; 
+            timerDisplay.textContent = formatTime(totalSeconds);
+        };
+
+        const setButtonState = (state) => {
+            // state: 'stopped', 'running', 'paused'
+            startButton.classList.toggle('hidden', state !== 'stopped');
+            timerControls.classList.toggle('hidden', state === 'stopped');
+
+            pauseButton.classList.toggle('hidden', state !== 'running');
+            stopButton.classList.toggle('hidden', state === 'stopped');
+            resumeButton.classList.toggle('hidden', state !== 'paused');
+            
+            studyTopicInput.disabled = (state !== 'stopped');
+        }
+
+        window.startTimer = () => {
+            if (timerInterval) return;
+
+            elapsedSeconds = 0; 
+            startTime = Date.now();
+            timerInterval = setInterval(updateTimerDisplay, 1000);
+
+            setButtonState('running');
+            showStatusMessage('집중 모드 시작! 타이머가 작동 중입니다. ⏰');
+        };
+        
+        window.pauseTimer = () => {
+            if (!timerInterval) return;
+
+            clearInterval(timerInterval);
+            timerInterval = null;
+
+            const runningDuration = Math.floor((Date.now() - startTime) / 1000);
+            elapsedSeconds += runningDuration;
+
+            setButtonState('paused');
+            showStatusMessage('일시 정지됨. "재개"를 눌러 다시 시작하세요. ⏸️');
+        }
+
+        window.resumeTimer = () => {
+            if (timerInterval) return;
+            
+            startTime = Date.now();
+            timerInterval = setInterval(updateTimerDisplay, 1000);
+
+            setButtonState('running');
+            showStatusMessage('타이머 재개! 다시 집중하세요. ▶️');
+        }
+
+
+        window.stopTimer = async () => {
+            let finalElapsedSeconds = elapsedSeconds;
+
+            if (timerInterval) {
+                clearInterval(timerInterval);
+                const runningDuration = Math.floor((Date.now() - startTime) / 1000);
+                finalElapsedSeconds += runningDuration;
+            }
+            timerInterval = null;
+
+            const durationMinutes = Math.max(0, Math.floor(finalElapsedSeconds / 60)); 
+
+            // Reset UI state
+            setButtonState('stopped');
+
+            if (durationMinutes > 0) {
+                const topic = studyTopicInput.value || '자유 학습';
+                await saveUserData(durationMinutes); 
+                await logStudySession(durationMinutes, topic); 
+            } else {
+                showStatusMessage('최소 1분 이상 공부해야 기록됩니다. 다시 시도해 주세요.');
+            }
+
+            // Final reset
+            timerDisplay.textContent = '00:00:00';
+            studyTopicInput.value = '';
+            elapsedSeconds = 0;
+            startTime = 0;
+        };
+        
+        // --- Gemini API를 사용하여 맞춤 칭찬 문구 생성 함수 ---
+
+        /**
+         * Gemini API를 사용하여 활동 기록과 관련된 맞춤 칭찬 문구를 생성합니다.
+         * @param {string} activity 사용자 활동 기록
+         * @returns {Promise<string>} 생성된 칭찬 문구
+         */
+        const generateCompliment = async (activity) => {
+            const systemPrompt = "Act as a friendly, encouraging life coach and mentor. Provide a single, concise, and specific compliment (in Korean) that directly relates to the user's recorded activity. The compliment must be brief, positive, and motivating. Do not add any extra explanations or formatting (like bullet points).";
+            const userQuery = `사용자가 기록한 활동: "${activity}". 이 활동에 대해 격려하고 칭찬하는 문구를 생성해 주세요.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                // Google Search grounding을 사용하여 더 창의적인 응답을 유도
+                tools: [{ "google_search": {} }], 
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            let resultText = COMPLIMENTS_FALLBACK[Math.floor(Math.random() * COMPLIMENTS_FALLBACK.length)]; // 기본 폴백
+
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API response status: ${response.status}`);
+                }
+
+                const result = await response.json();
+                const candidate = result.candidates?.[0];
+
+                if (candidate && candidate.content?.parts?.[0]?.text) {
+                    resultText = candidate.content.parts[0].text.trim();
+                }
+
+            } catch (error) {
+                console.error("Gemini API 호출 중 오류 발생:", error);
+            }
+            
+            return resultText;
+        };
+
+
+        // --- Proactivity (Not-Study) Log ---
+
+        window.logProactivity = async () => {
+            if (!userId) return showStatusMessage('사용자 인증 중입니다. 잠시 후 다시 시도해주세요.');
+
+            const activity = proactivityInput.value.trim();
+            if (!activity) {
+                showStatusMessage('활동 내용을 입력해 주세요.');
+                return;
+            }
+            
+            // UI 로딩 상태 표시
+            const originalButtonText = proactivityBtn.textContent;
+            proactivityBtn.textContent = '칭찬 생성 중...';
+            proactivityBtn.disabled = true;
+
+            const proactivityRef = getProactivityLogCollectionRef();
+            let complimentText = COMPLIMENTS_FALLBACK[0]; // 기본 문구로 초기화
+
+            try {
+                // 1. Gemini API를 호출하여 맞춤 칭찬 문구 생성
+                complimentText = await generateCompliment(activity);
+
+                // 2. Firestore에 활동 기록 저장
+                await setDoc(doc(proactivityRef), {
+                    activity: activity,
+                    timestamp: serverTimestamp()
+                });
+                
+                // 3. 팝업 표시
+                window.showComplimentModal(complimentText);
+
+                // 4. 입력 필드 초기화
+                proactivityInput.value = '';
+
+            } catch (error) {
+                console.error("Error logging proactivity or generating compliment:", error);
+                showStatusMessage("활동 기록 및 칭찬 생성 중 오류 발생. (기본 칭찬 문구 사용)", 'error');
+                // API 오류 발생 시 폴백 칭찬 문구 사용
+                const randomPraise = COMPLIMENTS_FALLBACK[Math.floor(Math.random() * COMPLIMENTS_FALLBACK.length)];
+                window.showComplimentModal(randomPraise);
+            } finally {
+                // UI 상태 복원
+                proactivityBtn.textContent = originalButtonText;
+                proactivityBtn.disabled = false;
+            }
+        };
+
+        // --- Initialize ---
+        document.addEventListener('DOMContentLoaded', initFirebase);
+    </script>
+</head>
+<body class="p-0 min-h-screen">
+    <div id="loading-state" class="text-center p-8 text-indigo-600 font-bold">
+        앱을 로딩하고 있습니다... (인증 중)
+    </div>
+
+    <div id="main-app-container" class="max-w-xl mx-auto p-4 hidden">
+        <h1 class="text-3xl font-bold text-center text-indigo-700 mb-6">
+            ✨ 성장 학습 퀘스트 ✨
+        </h1>
+
+        <div id="status-message" style="display:none;"></div>
+
+        <!-- 1. 홈 탭 내용 (프로필, 펫, 적극성 기록 입력) -->
+        <div id="tab-home" class="tab-content">
+            <!-- 1-1. 사용자 프로필 및 레벨/총 시간 -->
+            <div class="game-card p-4 mb-6 bg-indigo-50 border-indigo-500">
+                <div class="flex justify-between items-center mb-2">
+                    <h2 class="text-xl font-bold text-indigo-800" id="user-level">레벨 1</h2>
+                    <div class="text-sm text-gray-600 font-semibold" id="total-minutes-studied">총 학습 시간: 0분</div>
+                </div>
+                <!-- 사용자 XP 바 -->
+                <div class="progress-bar mb-2">
+                    <div class="progress-fill" id="user-xp-bar" style="width: 0%;"></div>
+                </div>
+                <p class="text-sm font-medium text-gray-700" id="user-xp-text">0 / 100 XP</p>
+                <p class="text-xs text-indigo-500 mt-1">플레이어 경험치 (Level Up)</p>
+            </div>
+
+            <!-- 1-2. 성장 펫 -->
+            <div class="game-card p-6 mb-6 text-center bg-yellow-50 border-yellow-500">
+                <h2 class="text-2xl font-bold text-yellow-800 mb-3" id="pet-level-display">펫 레벨 1</h2>
+                
+                <div id="pet-image" class="mb-3">
+                    <span class="text-5xl">🥚</span>
+                </div>
+                <p class="text-lg font-semibold text-yellow-700" id="pet-status-text">알 상태 (Lv 1)</p>
+                
+                <!-- 펫 진화 단계 진행 상황 표시 (5단계) -->
+                <div class="pet-stage-progress mb-4">
+                    <div class="stage-dot" title="Stage 1 (Lv 1)"></div>
+                    <div class="stage-dot" title="Stage 2 (Lv 2)"></div>
+                    <div class="stage-dot" title="Stage 3 (Lv 3)"></div>
+                    <div class="stage-dot" title="Stage 4 (Lv 4)"></div>
+                    <div class="stage-dot" title="Stage 5 (Lv 5)"></div>
+                </div>
+
+                <!-- 펫 XP 바 -->
+                <div class="progress-bar mb-2">
+                    <div class="progress-fill bg-amber-400" id="pet-xp-bar" style="width: 0%;"></div>
+                </div>
+                <p class="text-sm font-medium text-gray-700" id="pet-xp-text">0 / 100 XP</p>
+                <p class="text-xs text-yellow-500 mt-1">펫 경험치 (최종 레벨 5)</p>
+            </div>
+
+            <!-- 1-3. 적극성 활동 기록 (입력 창) -->
+            <div class="game-card p-6 mb-4 bg-red-50 border-red-500">
+                <h2 class="text-2xl font-bold text-red-800 mb-3">🎯 적극성 활동 기록</h2>
+                <p class="text-sm text-gray-600 mb-3">공부 외의 작은 성취 (산책, 친구 연락, 이력서 쓰기 등)를 기록하고 맞춤 칭찬을 받으세요.</p>
+                <div class="flex space-x-2">
+                    <input type="text" id="proactivity-input" placeholder="예: 30분 산책했어요"
+                           class="flex-1 p-3 rounded-lg border-2 border-gray-300 focus:border-red-500 focus:ring-red-500 shadow-inner">
+                    <button id="proactivity-btn" onclick="logProactivity()"
+                            class="bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-150">
+                        기록
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 2. 학습 퀘스트 탭 내용 (타이머) -->
+        <div id="tab-quest" class="tab-content hidden">
+            <div class="game-card p-6 mb-6 bg-green-50 border-green-500">
+                <h2 class="text-2xl font-bold text-green-800 mb-4">오늘의 학습 퀘스트 (집중 타이머)</h2>
+
+                <input type="text" id="study-topic" placeholder="오늘의 공부 주제 (예: 미적분 챕터 3)"
+                       class="w-full p-3 mb-4 rounded-lg border-2 border-gray-300 focus:border-green-500 focus:ring-green-500 transition duration-150 shadow-inner">
+
+                <div class="text-5xl font-mono text-center mb-6 p-4 rounded-xl bg-green-100 text-green-700 border-2 border-green-300" id="timer-display">
+                    00:00:00
+                </div>
+
+                <div class="flex justify-center space-x-2">
+                    <!-- 1. 시작 버튼 (초기 상태) -->
+                    <button id="start-study-btn" onclick="startTimer()" class="btn-primary flex-1">
+                        🚀 집중 시작
+                    </button>
+                    
+                    <!-- 2. 타이머 제어 그룹 (실행 중/일시 정지 상태) -->
+                    <div id="timer-controls" class="flex flex-1 space-x-2 hidden">
+                        <!-- 2a. 일시 정지 버튼 (실행 중일 때만 표시) -->
+                        <button id="pause-study-btn" onclick="pauseTimer()" class="bg-yellow-500 hover:bg-yellow-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-150 flex-1 hidden">
+                            ⏸ 일시 정지
+                        </button>
+                        <!-- 2b. 재개 버튼 (일시 정지 중일 때만 표시) -->
+                        <button id="resume-study-btn" onclick="resumeTimer()" class="bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-150 flex-1 hidden">
+                            ▶️ 재개
+                        </button>
+                        <!-- 2c. 완료 & 기록 버튼 (실행 중 또는 일시 정지 중일 때 표시) -->
+                        <button id="stop-study-btn" onclick="stopTimer()" class="btn-secondary flex-1">
+                            🛑 완료 & 기록
+                        </button>
+                    </div>
+                </div>
+                <p class="text-center text-sm text-gray-600 mt-4">**경험치는 30분 단위로 10 XP씩 지급되며, 플레이어와 펫 모두에게 적용됩니다.**</p>
+            </div>
+        </div>
+
+
+        <!-- 3. 학습 기록 탭 내용 -->
+        <div id="tab-history" class="tab-content hidden">
+            <div class="game-card p-6 mb-6 bg-blue-50 border-blue-500">
+                <h2 class="text-2xl font-bold text-blue-800 mb-4">📅 나의 전체 활동 기록</h2>
+                <p class="text-sm text-gray-600 mb-4">집중 학습과 적극성 활동이 시간순으로 표시됩니다.</p>
+                <div id="history-list" class="max-h-[60vh] overflow-y-auto p-2">
+                    <!-- 학습 및 적극성 활동 기록이 여기에 로드됩니다 -->
+                    <p class="text-center text-gray-500">기록을 불러오는 중...</p>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 4. 펫 도감 탭 내용 (NEW) -->
+        <div id="tab-encyclopedia" class="tab-content hidden">
+            <div class="game-card p-6 mb-6 bg-yellow-100 border-yellow-500">
+                <h2 class="text-2xl font-bold text-yellow-800 mb-4">📚 펫 도감 (Encyclopedia)</h2>
+                <p class="text-sm text-gray-700 mb-4">최종 진화(Lv 5)를 달성하여 도감에 등록된 펫들의 목록입니다.</p>
+                <div id="encyclopedia-list" class="max-h-[60vh] overflow-y-auto p-2">
+                    <!-- 수집된 펫 목록이 여기에 로드됩니다 -->
+                    <p class="text-center text-gray-500">도감을 불러오는 중...</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 칭찬 팝업 (모달) 영역 - NEW -->
+    <div id="complimentModal" class="modal-overlay fixed inset-0 hidden items-center justify-center transition-opacity duration-300" aria-hidden="true">
+        
+        <!-- 모달 내용 카드 -->
+        <div id="modalContent" class="bg-white p-8 rounded-2xl shadow-2xl max-w-sm w-11/12 transform scale-95 transition-transform duration-300" role="dialog" aria-modal="true">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-2xl font-bold text-red-600">✨ 맞춤 칭찬 도착!</h2>
+                <!-- 닫기 버튼 (X 아이콘) -->
+                <button id="closeModalBtn" class="text-gray-400 hover:text-gray-600 transition duration-150 p-1 rounded-full hover:bg-gray-100" aria-label="팝업 닫기">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            
+            <!-- 칭찬 문구가 들어갈 곳 -->
+            <p id="complimentText" class="text-xl text-gray-800 my-6 text-center font-semibold leading-relaxed">
+                <!-- 칭찬 문구 내용 -->
+            </p>
+            
+            <!-- 닫기 버튼 (텍스트) -->
+            <div class="mt-6 flex justify-center">
+                <button id="confirmCloseBtn" class="py-2 px-6 bg-red-100 text-red-600 font-medium rounded-lg hover:bg-red-200 transition duration-150 focus:outline-none focus:ring-2 focus:ring-red-300">
+                    확인
+                </button>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- 고정 하단 내비게이션 바 -->
+    <nav class="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-lg max-w-xl mx-auto z-10">
+        <div class="flex justify-around items-center h-16">
+            <button id="btn-home" class="tab-button flex flex-col items-center p-2 text-indigo-600 active" onclick="switchTab('home')">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                </svg>
+                <span class="text-xs mt-1 font-semibold">홈</span>
+            </button>
+            <button id="btn-quest" class="tab-button flex flex-col items-center p-2 text-gray-400" onclick="switchTab('quest')">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                </svg>
+                <span class="text-xs mt-1 font-semibold">퀘스트</span>
+            </button>
+            <button id="btn-history" class="tab-button flex flex-col items-center p-2 text-gray-400" onclick="switchTab('history')">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.5v8.5a1 1 0 001 1h4.5a.5.5 0 00.5-.5V12M9 5h6a2 2 0 012 2v10a2 2 0 01-2 2H9a2 2 0 01-2-2V7a2 2 0 012-2z" />
+                </svg>
+                <span class="text-xs mt-1 font-semibold">기록</span>
+            </button>
+            <button id="btn-encyclopedia" class="tab-button flex flex-col items-center p-2 text-gray-400" onclick="switchTab('encyclopedia')">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 11V3m0 8h8m-8 0H4m8 0v8m0-8a9 9 0 110-18 9 9 0 010 18z" />
+                </svg>
+                <span class="text-xs mt-1 font-semibold">도감</span>
+            </button>
+        </div>
+    </nav>
+</body>
+</html>
